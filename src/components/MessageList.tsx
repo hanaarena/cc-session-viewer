@@ -15,6 +15,15 @@ import type {
   UserRecord,
 } from "@/types/session";
 import { MessageBubble } from "./MessageBubble";
+import { buildSearchRegex, type SearchTarget } from "@/lib/search";
+import {
+  locateMatch,
+  rangeRect,
+  centerInView,
+  paintHighlights,
+  clearHighlights,
+} from "@/lib/search-dom";
+import { SearchTargetContext } from "@/hooks/use-search-reveal";
 
 export interface MessageListHandle {
   scrollToIndex: (index: number) => void;
@@ -27,7 +36,18 @@ interface MessageListProps {
   follow?: boolean;
   /** Open scrolled to the latest turn instead of the first */
   startAtEnd?: boolean;
+  /** Search query whose matches are highlighted in the rendered turns */
+  searchQuery?: string;
+  /** Active search match: revealed, scrolled to and highlighted */
+  searchTarget?: SearchTarget | null;
 }
+
+/** Frames the view must hold still before a search jump counts as settled */
+const SETTLED_FRAMES = 5;
+/** Give up settling after this many frames (~2s) */
+const MAX_FOCUS_FRAMES = 120;
+/** Frames to wait for the match's block to render before settling for its turn */
+const MAX_MISSING_FRAMES = 15;
 
 /** Within this many px of the bottom counts as "at the bottom" */
 const BOTTOM_THRESHOLD = 80;
@@ -82,7 +102,14 @@ function estimateTurnHeight(turn: ConversationTurn): number {
 
 export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
   function MessageList(
-    { session, onActiveTurnIndexChange, follow = false, startAtEnd = false },
+    {
+      session,
+      onActiveTurnIndexChange,
+      follow = false,
+      startAtEnd = false,
+      searchQuery = "",
+      searchTarget = null,
+    },
     ref,
   ) {
     const parentRef = useRef<HTMLDivElement>(null);
@@ -249,6 +276,107 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       return () => el.removeEventListener("scroll", handleScroll);
     }, [virtualizer, onActiveTurnIndexChange]);
 
+    // Highlight the matches in whatever is rendered right now. Rows mount and
+    // unmount while scrolling and blocks open lazily, so repaint on DOM changes.
+    useEffect(() => {
+      const el = parentRef.current;
+      const regex = buildSearchRegex(searchQuery);
+      if (!el || !regex) return;
+
+      let frame = 0;
+      const schedule = () => {
+        frame ||= requestAnimationFrame(() => {
+          frame = 0;
+          paintHighlights(el, regex, searchTarget);
+        });
+      };
+      const observer = new MutationObserver(schedule);
+      observer.observe(el, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+      schedule();
+
+      return () => {
+        observer.disconnect();
+        cancelAnimationFrame(frame);
+        clearHighlights();
+      };
+    }, [searchQuery, searchTarget]);
+
+    // Bring the active match into view. Its turn may not be mounted, its block
+    // may still be opening (see useRevealState), and row heights are estimates
+    // until measured, so re-aim every frame until the view stops moving.
+    useEffect(() => {
+      const el = parentRef.current;
+      const regex = buildSearchRegex(searchQuery);
+      if (!el || !regex || !searchTarget) return;
+
+      let frame = 0;
+      let frames = 0;
+      let settled = 0;
+      let missing = 0;
+
+      const step = () => {
+        if (frames === 0 && pinnedRef.current) {
+          // Leave the tail, or the follow logic pulls the view back down
+          pinnedRef.current = false;
+          setPinnedState(false);
+        }
+
+        const { row, container, range } = locateMatch(el, searchTarget, regex);
+        const rect = range && rangeRect(range);
+        if (!row) {
+          // Not rendered: jump to the turn so the virtualizer mounts it
+          const offset = virtualizer.getOffsetForIndex(
+            searchTarget.turnIndex,
+            "start",
+          );
+          if (offset) el.scrollTop = offset[0];
+          settled = 0;
+        } else if (range && rect) {
+          const moved = centerInView(
+            range.startContainer.parentElement,
+            () => rangeRect(range) ?? rect,
+            el,
+          );
+          settled = moved ? 0 : settled + 1;
+        } else {
+          // The block is still mounting, or the match is in text that isn't
+          // rendered as such (e.g. markdown syntax). Hold on the start of the
+          // block (or turn) meanwhile, and settle for that if no match shows.
+          const anchor = container ?? row;
+          const moved = centerInView(
+            anchor,
+            () => {
+              const box = anchor.getBoundingClientRect();
+              return new DOMRect(box.left, box.top, 0, Math.min(box.height, 48));
+            },
+            el,
+          );
+          if (++missing > MAX_MISSING_FRAMES) {
+            settled = moved ? 0 : settled + 1;
+          }
+        }
+
+        if (settled < SETTLED_FRAMES && ++frames < MAX_FOCUS_FRAMES) {
+          frame = requestAnimationFrame(step);
+        }
+      };
+      frame = requestAnimationFrame(step);
+
+      // The user taking over the scroll wins
+      const stop = () => cancelAnimationFrame(frame);
+      el.addEventListener("wheel", stop, { passive: true });
+      el.addEventListener("touchmove", stop, { passive: true });
+      return () => {
+        stop();
+        el.removeEventListener("wheel", stop);
+        el.removeEventListener("touchmove", stop);
+      };
+    }, [virtualizer, searchQuery, searchTarget]);
+
     const scrollToTop = useCallback(() => {
       parentRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     }, []);
@@ -296,7 +424,15 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
                   top: virtualRow.start,
                 }}
               >
-                <MessageBubble turn={turn} />
+                <SearchTargetContext.Provider
+                  value={
+                    searchTarget?.turnIndex === virtualRow.index
+                      ? searchTarget
+                      : null
+                  }
+                >
+                  <MessageBubble turn={turn} />
+                </SearchTargetContext.Provider>
               </div>
             );
           })}

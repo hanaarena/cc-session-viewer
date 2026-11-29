@@ -1,1 +1,13 @@
 @import "tailwindcss";
+
+/* Search matches (CSS Custom Highlight API, painted from lib/search-dom.ts) */
+::highlight(search-match) {
+  background-color: #fde68a;
+  color: #1f2937;
+}
+
+::highlight(search-active) {
+  background-color: #f97316;
+  color: #fff;
+}
+

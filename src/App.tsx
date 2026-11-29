@@ -148,15 +148,6 @@ function SessionViewer({
     () => file.canFollow && Date.now() - file.lastModified < ACTIVE_WINDOW_MS,
   )
 
-  // Scroll to the active match when it changes. Keyed on the match's turn
-  // index rather than the matches array, which is rebuilt on every live update.
-  const activeMatchTurnIndex = search.matches[search.activeMatchIndex]?.turnIndex
-  useEffect(() => {
-    if (activeMatchTurnIndex !== undefined) {
-      messageListRef.current?.scrollToIndex(activeMatchTurnIndex)
-    }
-  }, [activeMatchTurnIndex, search.activeMatchIndex, search.debouncedQuery])
-
   const handleSelectMatch = (index: number) => {
     search.setActiveMatchIndex(index)
   }
@@ -182,6 +173,7 @@ function SessionViewer({
         query={search.query}
         onQueryChange={search.setQuery}
         matches={search.matches}
+        matchesTruncated={search.truncated}
         activeMatchIndex={search.activeMatchIndex}
         onSelectMatch={handleSelectMatch}
         onNextMatch={handleNextMatch}
@@ -201,6 +193,8 @@ function SessionViewer({
             onActiveTurnIndexChange={setActiveTurnIndex}
             follow={live.following}
             startAtEnd={startAtEnd}
+            searchQuery={search.debouncedQuery}
+            searchTarget={search.target}
           />
         </div>
       </div>

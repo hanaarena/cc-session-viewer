@@ -1,13 +1,23 @@
-import { useState, useCallback, useMemo } from "react";
-import type { ToolResultContent, UserRecord } from "@/types/session";
+import { useMemo, useState } from "react";
 import { CodeBlock } from "./CodeBlock";
 import { DiffView } from "./DiffView";
 import { detectDiff } from "@/lib/detect-diff";
+import {
+  getToolSummary,
+  formatInput,
+  toolResultText,
+  type AskQuestion,
+  type ToolResult,
+} from "@/lib/tool-display";
+import { SEARCH_KEYS } from "@/lib/search";
+import { useRevealState } from "@/hooks/use-search-reveal";
 
 interface ToolUseBlockProps {
   name: string;
   input: Record<string, unknown>;
-  result?: ToolResultContent & { toolUseResult?: UserRecord["toolUseResult"] };
+  result?: ToolResult;
+  /** Index of this block in its message: locates search matches inside it */
+  blockIndex: number;
 }
 
 const TOOL_ICONS: Record<string, string> = {
@@ -42,47 +52,6 @@ function ToolIcon({ name }: { name: string }) {
       <path d={path} />
     </svg>
   );
-}
-
-function getToolSummary(name: string, input: Record<string, unknown>): string {
-  if (name === "Read" && input.file_path) return String(input.file_path);
-  if (name === "Write" && input.file_path) return String(input.file_path);
-  if (name === "Edit" && input.file_path) return String(input.file_path);
-  if (name === "Bash" && input.command) {
-    const cmd = String(input.command);
-    return cmd.length > 80 ? cmd.slice(0, 80) + "..." : cmd;
-  }
-  if (name === "Glob" && input.pattern) return String(input.pattern);
-  if (name === "Grep" && input.pattern) return String(input.pattern);
-  if (name === "Agent" && input.description) return String(input.description);
-  if (name === "AskUserQuestion" && input.questions) {
-    const questions = input.questions as { question: string }[];
-    if (questions.length === 1) return questions[0].question;
-    return `${questions.length} questions`;
-  }
-  return "";
-}
-
-function formatInput(name: string, input: Record<string, unknown>): string {
-  // For common tools, show a cleaner display instead of raw JSON
-  if (name === "Bash" && input.command) {
-    return String(input.command);
-  }
-  if (name === "Edit" && input.old_string != null) {
-    const parts: string[] = [];
-    if (input.file_path) parts.push(`file: ${input.file_path}`);
-    parts.push(`- ${input.old_string}`);
-    parts.push(`+ ${input.new_string}`);
-    return parts.join("\n");
-  }
-  return JSON.stringify(input, null, 2);
-}
-
-interface AskQuestion {
-  question: string;
-  header?: string;
-  options?: { label: string; description?: string }[];
-  multiSelect?: boolean;
 }
 
 interface ParsedOutput {
@@ -192,7 +161,10 @@ function AgentInput({ input }: { input: Record<string, unknown> }) {
       {/* Prompt */}
       {prompt && (
         <div>
-          <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-purple-500/60 dark:text-purple-400/50">
+          <div
+            data-search-skip
+            className="mb-1 text-[10px] font-medium uppercase tracking-wider text-purple-500/60 dark:text-purple-400/50"
+          >
             Prompt
           </div>
           <AgentPrompt prompt={prompt} />
@@ -334,36 +306,38 @@ function AskUserQuestionInput({
   );
 }
 
-export function ToolUseBlock({ name, input, result }: ToolUseBlockProps) {
+export function ToolUseBlock({
+  name,
+  input,
+  result,
+  blockIndex,
+}: ToolUseBlockProps) {
   const summary = getToolSummary(name, input);
   const isError = result?.is_error;
-  const rawResult =
-    result?.content ??
-    result?.toolUseResult?.stdout ??
-    result?.toolUseResult?.stderr ??
-    "";
-  const resultContent =
-    typeof rawResult === "object" && rawResult !== null
-      ? JSON.stringify(rawResult, null, 2)
-      : rawResult;
+  const resultContent = toolResultText(result);
+  const inputKey = SEARCH_KEYS.toolInput(blockIndex);
+  const resultKey = SEARCH_KEYS.toolResult(blockIndex);
 
+  // Opens itself when the active search match is in the input or output
+  const [open, setOpen] = useRevealState(inputKey, resultKey);
   // Lazy-render: only mount detail content once opened
   const [hasOpened, setHasOpened] = useState(false);
-  const handleToggle = useCallback(
-    (e: React.ToggleEvent<HTMLDetailsElement>) => {
-      if (e.newState === "open" && !hasOpened) setHasOpened(true);
-    },
-    [hasOpened],
-  );
+  if (open && !hasOpened) setHasOpened(true);
 
   return (
     <details
       className="group/tool my-2 rounded-lg border border-amber-200 dark:border-amber-800/40"
-      onToggle={handleToggle}
+      open={open}
+      onToggle={(e) => setOpen(e.newState === "open")}
     >
       <summary className="sticky top-0 z-10 flex cursor-pointer items-center gap-2 rounded-t-lg bg-white/95 px-3 py-2 text-xs font-medium text-amber-700 backdrop-blur-sm select-none group-open/tool:border-b group-open/tool:border-amber-200 dark:bg-gray-800/95 dark:text-amber-400 dark:group-open/tool:border-amber-800/40">
         <ToolIcon name={name} />
-        <span className="font-semibold">{name}</span>
+        <span
+          className="font-semibold"
+          data-search-key={SEARCH_KEYS.toolName(blockIndex)}
+        >
+          {name}
+        </span>
         {summary && (
           <span className="min-w-0 truncate font-normal text-amber-600/70 dark:text-amber-500/60">
             {summary}
@@ -386,17 +360,23 @@ export function ToolUseBlock({ name, input, result }: ToolUseBlockProps) {
             <div className="mb-1 text-[10px] font-medium uppercase tracking-wider text-amber-600/60 dark:text-amber-500/50">
               {name === "Agent" ? "Sub-Agent" : "Input"}
             </div>
-            {name === "Agent" ? (
-              <AgentInput input={input} />
-            ) : name === "AskUserQuestion" &&
-              Array.isArray(input.questions) ? (
-              <AskUserQuestionInput
-                questions={input.questions as AskQuestion[]}
-                parsedOutput={parseSelectedAnswers(String(resultContent ?? ""))}
-              />
-            ) : (
-              <CodeBlock content={formatInput(name, input)} maxLines={30} />
-            )}
+            <div data-search-key={inputKey}>
+              {name === "Agent" ? (
+                <AgentInput input={input} />
+              ) : name === "AskUserQuestion" &&
+                Array.isArray(input.questions) ? (
+                <AskUserQuestionInput
+                  questions={input.questions as AskQuestion[]}
+                  parsedOutput={parseSelectedAnswers(resultContent)}
+                />
+              ) : (
+                <CodeBlock
+                  content={formatInput(name, input)}
+                  maxLines={30}
+                  revealKey={inputKey}
+                />
+              )}
+            </div>
           </div>
 
           {/* Result */}
@@ -417,7 +397,9 @@ export function ToolUseBlock({ name, input, result }: ToolUseBlockProps) {
               >
                 Output
               </div>
-              <CodeBlock content={String(resultContent ?? "")} />
+              <div data-search-key={resultKey}>
+                <CodeBlock content={resultContent} revealKey={resultKey} />
+              </div>
             </div>
           )}
         </div>

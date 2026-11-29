@@ -1,15 +1,23 @@
 import { useState } from "react"
 import { DiffView } from "./DiffView"
 import { detectDiff } from "@/lib/detect-diff"
+import { useRevealState } from "@/hooks/use-search-reveal"
 
 interface CodeBlockProps {
   content: string
   maxLines?: number
   className?: string
+  /** Search segment shown here: a match in it expands the truncated block */
+  revealKey?: string
 }
 
-export function CodeBlock({ content, maxLines = 500, className = "" }: CodeBlockProps) {
-  const [expanded, setExpanded] = useState(false)
+export function CodeBlock({
+  content,
+  maxLines = 500,
+  className = "",
+  revealKey,
+}: CodeBlockProps) {
+  const [expanded, setExpanded] = useRevealState(revealKey)
   const [copied, setCopied] = useState(false)
 
   const diffMatch = detectDiff(content)

@@ -1,9 +1,12 @@
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect, useState, useCallback } from "react";
 import type { ParsedSession } from "@/types/session";
 import type { SearchMatch } from "@/hooks/use-search";
 import { formatDuration, formatTokens, formatTimestamp } from "@/lib/format";
 import { LiveToggle } from "./LiveToggle";
 import type { LiveSessionState } from "@/hooks/use-live-session";
+
+/** Matches listed in the dropdown; Enter / Shift+Enter still reach the rest */
+const MAX_LISTED = 200;
 
 interface SessionMetaProps {
   session: ParsedSession;
@@ -11,6 +14,8 @@ interface SessionMetaProps {
   query: string;
   onQueryChange: (q: string) => void;
   matches: SearchMatch[];
+  /** More matches exist than `matches` holds */
+  matchesTruncated?: boolean;
   activeMatchIndex: number;
   onSelectMatch: (index: number) => void;
   onNextMatch: () => void;
@@ -25,6 +30,7 @@ export function SessionMeta({
   query,
   onQueryChange,
   matches,
+  matchesTruncated = false,
   activeMatchIndex,
   onSelectMatch,
   onNextMatch,
@@ -34,6 +40,9 @@ export function SessionMeta({
   const [showDropdown, setShowDropdown] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  // True while the user walks the result list with the arrow keys: Enter then
+  // picks the highlighted result instead of stepping to the next match.
+  const pickingRef = useRef(false);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -44,6 +53,7 @@ export function SessionMeta({
         inputRef.current &&
         !inputRef.current.contains(e.target as Node)
       ) {
+        pickingRef.current = false;
         setShowDropdown(false);
       }
     };
@@ -51,14 +61,15 @@ export function SessionMeta({
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
-  // Show dropdown when there are matches
-  useEffect(() => {
-    if (matches.length > 0 && query.trim()) {
-      setShowDropdown(true);
-    } else {
-      setShowDropdown(false);
-    }
-  }, [matches, query]);
+  // Show the dropdown when the query or its results change and there are
+  // matches (state adjusted during render, so no stale frame is committed)
+  const [prevMatches, setPrevMatches] = useState(matches);
+  const [prevQuery, setPrevQuery] = useState(query);
+  if (matches !== prevMatches || query !== prevQuery) {
+    setPrevMatches(matches);
+    setPrevQuery(query);
+    setShowDropdown(matches.length > 0 && query.trim() !== "");
+  }
 
   const resumeCommand = `claude --resume ${session.fileName.replace(".jsonl", "")}`;
   const [copied, setCopied] = useState(false);
@@ -77,13 +88,51 @@ export function SessionMeta({
     }
   };
 
+  // Stepping through matches: get the result list out of the way, it covers
+  // the top of the conversation (and with it any match near the start).
+  const step = (direction: "prev" | "next") => {
+    if (direction === "prev") onPrevMatch();
+    else onNextMatch();
+    pickingRef.current = false;
+    setShowDropdown(false);
+  };
+
+  /** Go to a listed result and close the list. */
+  const pick = (index: number) => {
+    onSelectMatch(index);
+    pickingRef.current = false;
+    // Back to the input (the row is about to unmount), so Enter keeps
+    // stepping. Focus first: focusing reopens the list, closing must win.
+    inputRef.current?.focus();
+    setShowDropdown(false);
+  };
+
+  // ↑/↓ walk the result list, wrapping at the ends. The conversation follows
+  // along, so the list doubles as a preview. On a closed list, the first
+  // press just opens it.
+  const listedCount = Math.min(matches.length, MAX_LISTED);
+  const handleArrowKey = (e: React.KeyboardEvent): boolean => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return false;
+    if (listedCount === 0) return true;
+    e.preventDefault();
+    pickingRef.current = true;
+    if (!showDropdown) {
+      setShowDropdown(true);
+    } else {
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      onSelectMatch((activeMatchIndex + delta + listedCount) % listedCount);
+    }
+    return true;
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (handleArrowKey(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      if (e.shiftKey) {
-        onPrevMatch();
+      if (showDropdown && pickingRef.current) {
+        pick(activeMatchIndex);
       } else {
-        onNextMatch();
+        step(e.shiftKey ? "prev" : "next");
       }
     }
     if (e.key === "Escape") {
@@ -91,6 +140,26 @@ export function SessionMeta({
       inputRef.current?.blur();
     }
   };
+
+  // Keys while focus is on a result row (Enter/Space click the row natively)
+  const handleListKeyDown = (e: React.KeyboardEvent) => {
+    if (handleArrowKey(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      pickingRef.current = false;
+      setShowDropdown(false);
+      inputRef.current?.focus();
+    }
+  };
+
+  // Keep the highlighted result visible, and focused if focus is in the list
+  const activeRowRef = useCallback((row: HTMLButtonElement | null) => {
+    if (!row) return;
+    row.scrollIntoView({ block: "nearest" });
+    if (dropdownRef.current?.contains(document.activeElement)) {
+      row.focus({ preventScroll: true });
+    }
+  }, []);
 
   return (
     <div className="border-b border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">
@@ -198,8 +267,19 @@ export function SessionMeta({
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
+            onChange={(e) => {
+              pickingRef.current = false;
+              onQueryChange(e.target.value);
+            }}
             onKeyDown={handleKeyDown}
+            role="combobox"
+            aria-expanded={showDropdown && matches.length > 0}
+            aria-controls="search-results"
+            aria-activedescendant={
+              showDropdown && activeMatchIndex < listedCount
+                ? `search-result-${activeMatchIndex}`
+                : undefined
+            }
             onFocus={() => {
               if (matches.length > 0) setShowDropdown(true);
             }}
@@ -212,9 +292,10 @@ export function SessionMeta({
                 <>
                   <span className="text-xs text-gray-500 dark:text-gray-400">
                     {activeMatchIndex + 1}/{matches.length}
+                    {matchesTruncated && "+"}
                   </span>
                   <button
-                    onClick={onPrevMatch}
+                    onClick={() => step("prev")}
                     className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300"
                   >
                     <svg
@@ -231,7 +312,7 @@ export function SessionMeta({
                     </svg>
                   </button>
                   <button
-                    onClick={onNextMatch}
+                    onClick={() => step("next")}
                     className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-300"
                   >
                     <svg
@@ -280,16 +361,20 @@ export function SessionMeta({
         {showDropdown && matches.length > 0 && (
           <div
             ref={dropdownRef}
+            id="search-results"
+            role="listbox"
+            onKeyDown={handleListKeyDown}
             className="absolute left-0 right-0 top-full z-30 max-h-64 overflow-y-auto border-t border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-900"
           >
-            {matches.map((match, i) => (
+            {matches.slice(0, MAX_LISTED).map((match, i) => (
               <button
-                key={match.turnIndex}
-                onClick={() => {
-                  onSelectMatch(i);
-                  setShowDropdown(false);
-                }}
-                className={`flex w-full items-start gap-3 px-4 py-2 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-800 ${
+                key={i}
+                ref={i === activeMatchIndex ? activeRowRef : undefined}
+                id={`search-result-${i}`}
+                role="option"
+                aria-selected={i === activeMatchIndex}
+                onClick={() => pick(i)}
+                className={`flex w-full scroll-my-1 items-start gap-3 px-4 py-2 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-800 ${
                   i === activeMatchIndex ? "bg-blue-50 dark:bg-blue-900/20" : ""
                 }`}
               >
@@ -300,11 +385,15 @@ export function SessionMeta({
                       : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
                   }`}
                 >
-                  {match.turn.role}
+                  {match.label}
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-xs text-gray-700 dark:text-gray-300">
-                    <HighlightSnippet text={match.snippet} query={query} />
+                    {match.snippet.before}
+                    <mark className="rounded bg-yellow-200 px-0.5 text-yellow-900 dark:bg-yellow-700/50 dark:text-yellow-200">
+                      {match.snippet.match}
+                    </mark>
+                    {match.snippet.after}
                   </p>
                   <p className="mt-0.5 text-[10px] text-gray-400 dark:text-gray-600">
                     {formatTimestamp(match.turn.timestamp)}
@@ -312,48 +401,15 @@ export function SessionMeta({
                 </div>
               </button>
             ))}
+            {matches.length > MAX_LISTED && (
+              <p className="px-4 py-2 text-[11px] text-gray-400 dark:text-gray-500">
+                Showing the first {MAX_LISTED} matches. Press Enter to step
+                through all of them.
+              </p>
+            )}
           </div>
         )}
       </div>
     </div>
-  );
-}
-
-function HighlightSnippet({ text, query }: { text: string; query: string }) {
-  if (!query.trim()) return <>{text}</>;
-
-  const parts: { text: string; highlight: boolean }[] = [];
-  const lower = text.toLowerCase();
-  const q = query.toLowerCase();
-  let lastIndex = 0;
-
-  let idx = lower.indexOf(q, lastIndex);
-  while (idx !== -1) {
-    if (idx > lastIndex) {
-      parts.push({ text: text.slice(lastIndex, idx), highlight: false });
-    }
-    parts.push({ text: text.slice(idx, idx + q.length), highlight: true });
-    lastIndex = idx + q.length;
-    idx = lower.indexOf(q, lastIndex);
-  }
-  if (lastIndex < text.length) {
-    parts.push({ text: text.slice(lastIndex), highlight: false });
-  }
-
-  return (
-    <>
-      {parts.map((part, i) =>
-        part.highlight ? (
-          <mark
-            key={i}
-            className="rounded bg-yellow-200 px-0.5 text-yellow-900 dark:bg-yellow-700/50 dark:text-yellow-200"
-          >
-            {part.text}
-          </mark>
-        ) : (
-          <span key={i}>{part.text}</span>
-        ),
-      )}
-    </>
   );
 }
