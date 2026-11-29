@@ -48,13 +48,13 @@ export function DiffView({ diff }: { diff: string }) {
                       : "text-gray-700 dark:text-gray-300";
               return (
                 <tr key={i} className={rowCls}>
-                  <td className="select-none border-r border-gray-200 px-2 text-right text-[10px] text-gray-400 tabular-nums dark:border-gray-700 dark:text-gray-600">
+                  <td data-search-skip className="select-none border-r border-gray-200 px-2 text-right text-[10px] text-gray-400 tabular-nums dark:border-gray-700 dark:text-gray-600">
                     {r.oldNo ?? ""}
                   </td>
-                  <td className="select-none border-r border-gray-200 px-2 text-right text-[10px] text-gray-400 tabular-nums dark:border-gray-700 dark:text-gray-600">
+                  <td data-search-skip className="select-none border-r border-gray-200 px-2 text-right text-[10px] text-gray-400 tabular-nums dark:border-gray-700 dark:text-gray-600">
                     {r.newNo ?? ""}
                   </td>
-                  <td className={`select-none px-1 text-center ${signCls}`}>
+                  <td data-search-skip className={`select-none px-1 text-center ${signCls}`}>
                     {sign}
                   </td>
                   <td className={`whitespace-pre-wrap break-all px-2 ${textCls}`}>

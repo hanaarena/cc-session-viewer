@@ -142,11 +142,13 @@ const components: Components = {
 interface MarkdownProps {
   content: string;
   className?: string;
+  /** Search segment this markdown renders (see SEARCH_KEYS) */
+  searchKey?: string;
 }
 
-export function Markdown({ content, className = "" }: MarkdownProps) {
+export function Markdown({ content, className = "", searchKey }: MarkdownProps) {
   return (
-    <div className={`min-w-0 ${className}`}>
+    <div className={`min-w-0 ${className}`} data-search-key={searchKey}>
       <MarkdownSourceContext.Provider value={content}>
         <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
           {content}

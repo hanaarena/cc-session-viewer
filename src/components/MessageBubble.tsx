@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useMemo } from "react";
 import type {
   ConversationTurn,
   UserRecord,
@@ -22,6 +22,8 @@ import { ToolUseBlock } from "./ToolUseBlock";
 import { CopyButton } from "./CopyButton";
 import { DiffView } from "./DiffView";
 import { detectDiff } from "@/lib/detect-diff";
+import { SEARCH_KEYS } from "@/lib/search";
+import { useRevealState } from "@/hooks/use-search-reveal";
 
 interface MessageBubbleProps {
   turn: ConversationTurn;
@@ -94,53 +96,8 @@ function UserBubble({
   }
 
   if (parsed.type === "task-notification") {
-    const statusColor =
-      parsed.taskStatus === "completed"
-        ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400"
-        : parsed.taskStatus === "killed"
-          ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400"
-          : "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400";
-
     return (
-      <div className="flex justify-center">
-        <div className="max-w-[90%]">
-          <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 shadow-sm dark:border-gray-700 dark:bg-gray-800/80">
-            <div className="flex items-center gap-2">
-              {parsed.taskStatus && (
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusColor}`}
-                >
-                  {parsed.taskStatus}
-                </span>
-              )}
-              <span className="text-xs font-medium text-gray-700 dark:text-gray-300">
-                {parsed.taskSummary}
-              </span>
-            </div>
-            {parsed.taskResult && (
-              <details className="group/task mt-2">
-                <summary className="sticky top-0 z-10 flex cursor-pointer items-center justify-between gap-2 bg-white/95 text-xs text-gray-500 backdrop-blur-sm dark:bg-gray-800/95 dark:text-gray-400">
-                  <span>Show result</span>
-                  <CopyButton
-                    content={parsed.taskResult}
-                    label="Copy markdown"
-                    className="hidden group-open/task:inline-flex"
-                  />
-                </summary>
-                <div className="mt-1.5 max-h-[70vh] overflow-y-auto">
-                  <Markdown
-                    content={parsed.taskResult}
-                    className="text-gray-700 dark:text-gray-300"
-                  />
-                </div>
-              </details>
-            )}
-          </div>
-          <p className="mt-1 text-center text-xs text-gray-400 dark:text-gray-600">
-            {formatTimestamp(record.timestamp)}
-          </p>
-        </div>
-      </div>
+      <TaskNotificationBubble parsed={parsed} timestamp={record.timestamp} />
     );
   }
 
@@ -169,7 +126,11 @@ function UserBubble({
               isLong ? "max-h-[70vh] overflow-y-auto px-4 py-3" : "px-4 py-3"
             }
           >
-            <Markdown content={parsed.text} className={USER_TEXT_CLASS} />
+            <Markdown
+              content={parsed.text}
+              className={USER_TEXT_CLASS}
+              searchKey={SEARCH_KEYS.body}
+            />
           </div>
         </div>
         {!isLong && (
@@ -177,6 +138,73 @@ function UserBubble({
             {formatTimestamp(record.timestamp)}
           </p>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** Result of a background task, reported back into the conversation. */
+function TaskNotificationBubble({
+  parsed,
+  timestamp,
+}: {
+  parsed: ParsedUserContent;
+  timestamp: string;
+}) {
+  const [resultOpen, setResultOpen] = useRevealState(SEARCH_KEYS.taskResult);
+  const statusColor =
+    parsed.taskStatus === "completed"
+      ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-400"
+      : parsed.taskStatus === "killed"
+        ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-400"
+        : "bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-400";
+
+  return (
+    <div className="flex justify-center">
+      <div className="max-w-[90%]">
+        <div className="rounded-xl border border-gray-200 bg-white px-4 py-3 shadow-sm dark:border-gray-700 dark:bg-gray-800/80">
+          <div className="flex items-center gap-2">
+            {parsed.taskStatus && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusColor}`}
+              >
+                {parsed.taskStatus}
+              </span>
+            )}
+            <span
+              data-search-key={SEARCH_KEYS.taskSummary}
+              className="text-xs font-medium text-gray-700 dark:text-gray-300"
+            >
+              {parsed.taskSummary}
+            </span>
+          </div>
+          {parsed.taskResult && (
+            <details
+              className="group/task mt-2"
+              open={resultOpen}
+              onToggle={(e) => setResultOpen(e.newState === "open")}
+            >
+              <summary className="sticky top-0 z-10 flex cursor-pointer items-center justify-between gap-2 bg-white/95 text-xs text-gray-500 backdrop-blur-sm dark:bg-gray-800/95 dark:text-gray-400">
+                <span>Show result</span>
+                <CopyButton
+                  content={parsed.taskResult}
+                  label="Copy markdown"
+                  className="hidden group-open/task:inline-flex"
+                />
+              </summary>
+              <div className="mt-1.5 max-h-[70vh] overflow-y-auto">
+                <Markdown
+                  content={parsed.taskResult}
+                  className="text-gray-700 dark:text-gray-300"
+                  searchKey={SEARCH_KEYS.taskResult}
+                />
+              </div>
+            </details>
+          )}
+        </div>
+        <p className="mt-1 text-center text-xs text-gray-400 dark:text-gray-600">
+          {formatTimestamp(timestamp)}
+        </p>
       </div>
     </div>
   );
@@ -199,6 +227,7 @@ function ArtifactAttachedBubble({
   const linkable = isSafeHttpUrl(url);
   const title = parsed.artifactTitle || "Untitled artifact";
   const displayUrl = url?.replace(/^https?:\/\//i, "");
+  const [noteOpen, setNoteOpen] = useRevealState(SEARCH_KEYS.artifactNote);
 
   return (
     <div className="flex justify-end">
@@ -255,17 +284,24 @@ function ArtifactAttachedBubble({
                   href={url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  data-search-key={SEARCH_KEYS.artifactTitle}
                   className="block break-words text-sm font-medium text-violet-900 hover:underline dark:text-violet-100"
                 >
                   {title}
                 </a>
               ) : (
-                <p className="break-words text-sm font-medium text-violet-900 dark:text-violet-100">
+                <p
+                  data-search-key={SEARCH_KEYS.artifactTitle}
+                  className="break-words text-sm font-medium text-violet-900 dark:text-violet-100"
+                >
                   {title}
                 </p>
               )}
               {displayUrl && (
-                <p className="mt-0.5 truncate font-mono text-[11px] text-violet-600/80 dark:text-violet-300/70">
+                <p
+                  data-search-key={SEARCH_KEYS.artifactUrl}
+                  className="mt-0.5 truncate font-mono text-[11px] text-violet-600/80 dark:text-violet-300/70"
+                >
                   {displayUrl}
                 </p>
               )}
@@ -276,11 +312,18 @@ function ArtifactAttachedBubble({
           </div>
 
           {parsed.artifactNote && (
-            <details className="mt-2">
+            <details
+              className="mt-2"
+              open={noteOpen}
+              onToggle={(e) => setNoteOpen(e.newState === "open")}
+            >
               <summary className="cursor-pointer text-xs text-violet-600 dark:text-violet-300">
                 Show injected context
               </summary>
-              <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-violet-900/80 dark:text-violet-100/70">
+              <p
+                data-search-key={SEARCH_KEYS.artifactNote}
+                className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-violet-900/80 dark:text-violet-100/70"
+              >
                 {parsed.artifactNote}
               </p>
             </details>
@@ -321,6 +364,7 @@ function UserBlocksBubble({
                 key={i}
                 content={parseUserContent(block.text).text}
                 className={USER_TEXT_CLASS}
+                searchKey={SEARCH_KEYS.userBlock(i)}
               />
             ),
           )}
@@ -370,7 +414,12 @@ function AssistantBubble({
       <div className="max-w-[85%] min-w-0">
         <div className="rounded-2xl rounded-bl-md bg-white px-4 py-3 shadow-sm ring-1 ring-gray-200 dark:bg-gray-800 dark:ring-gray-700">
           {record.message.content.map((block, i) => (
-            <ContentBlock key={i} block={block} toolResults={toolResults} />
+            <ContentBlock
+              key={i}
+              index={i}
+              block={block}
+              toolResults={toolResults}
+            />
           ))}
         </div>
         <div className="mt-1 flex gap-2 text-xs text-gray-400 dark:text-gray-500">
@@ -404,11 +453,17 @@ function CommandBubble({
         <div className="rounded-2xl rounded-br-md bg-indigo-100 px-4 py-2.5 shadow-sm dark:bg-indigo-900/40">
           {name && (
             <div className="flex items-center gap-2">
-              <span className="rounded bg-indigo-200 px-1.5 py-0.5 font-mono text-xs text-indigo-800 dark:bg-indigo-800/60 dark:text-indigo-300">
+              <span
+                data-search-key={SEARCH_KEYS.commandName}
+                className="rounded bg-indigo-200 px-1.5 py-0.5 font-mono text-xs text-indigo-800 dark:bg-indigo-800/60 dark:text-indigo-300"
+              >
                 {name}
               </span>
               {args && (
-                <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400">
+                <span
+                  data-search-key={SEARCH_KEYS.commandArgs}
+                  className="font-mono text-xs text-indigo-600 dark:text-indigo-400"
+                >
                   {args}
                 </span>
               )}
@@ -416,9 +471,18 @@ function CommandBubble({
           )}
           {hasOutput && (
             <div className={name ? "mt-2 space-y-1.5" : "space-y-1.5"}>
-              {output?.stdout && <CommandOutputText text={output.stdout} />}
+              {output?.stdout && (
+                <CommandOutputText
+                  text={output.stdout}
+                  searchKey={SEARCH_KEYS.commandStdout}
+                />
+              )}
               {output?.stderr && (
-                <CommandOutputText text={output.stderr} isError />
+                <CommandOutputText
+                  text={output.stderr}
+                  searchKey={SEARCH_KEYS.commandStderr}
+                  isError
+                />
               )}
             </div>
           )}
@@ -436,15 +500,18 @@ const URL_PATTERN = /(https?:\/\/[^\s<>"'`)\]]*[^\s<>"'`)\].,;:!?])/g;
 /** Plain-text command output, with http(s) URLs made clickable. */
 function CommandOutputText({
   text,
+  searchKey,
   isError,
 }: {
   text: string;
+  searchKey: string;
   isError?: boolean;
 }) {
   // split() with a capturing group puts the URL matches at odd indices
   const parts = text.split(URL_PATTERN);
   return (
     <pre
+      data-search-key={searchKey}
       className={`max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg px-3 py-2 font-mono text-xs leading-relaxed ${
         isError
           ? "bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"
@@ -501,7 +568,10 @@ function SystemBubble({
 
   return (
     <div className="flex justify-center">
-      <div className="rounded-full bg-gray-200 px-3 py-1 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-400">
+      <div
+        data-search-key={SEARCH_KEYS.body}
+        className="rounded-full bg-gray-200 px-3 py-1 text-xs text-gray-600 dark:bg-gray-800 dark:text-gray-400"
+      >
         {record.content}
       </div>
     </div>
@@ -528,8 +598,9 @@ const COLLAPSE_THRESHOLD = 800;
 const MESSAGE_COPY_BUTTON =
   "absolute right-0 top-0 z-10 opacity-0 group-hover:opacity-100 group-has-[.inline-copy:hover]:invisible";
 
-function TextBlock({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
+function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
+  // A search match in the collapsed half expands the message
+  const [expanded, setExpanded] = useRevealState(searchKey);
   const diffMatch = useMemo(() => detectDiff(text), [text]);
   const isLong = text.length > COLLAPSE_THRESHOLD;
   const truncated = useMemo(
@@ -539,7 +610,7 @@ function TextBlock({ text }: { text: string }) {
 
   if (diffMatch) {
     return (
-      <div>
+      <div data-search-key={searchKey}>
         {diffMatch.before.trim() && (
           <Markdown
             content={diffMatch.before}
@@ -559,7 +630,7 @@ function TextBlock({ text }: { text: string }) {
 
   if (!isLong || expanded) {
     return (
-      <div className="group relative">
+      <div className="group relative" data-search-key={searchKey}>
         <CopyButton
           content={text}
           label="Copy markdown"
@@ -571,7 +642,7 @@ function TextBlock({ text }: { text: string }) {
   }
 
   return (
-    <div className="group relative">
+    <div className="group relative" data-search-key={searchKey}>
       <CopyButton
         content={text}
         className={MESSAGE_COPY_BUTTON}
@@ -595,23 +666,36 @@ function TextBlock({ text }: { text: string }) {
 
 function ContentBlock({
   block,
+  index,
   toolResults,
 }: {
   block: AssistantContentBlock;
+  /** Position in the message: the block's search segments are keyed on it */
+  index: number;
   toolResults?: ConversationTurn["toolResults"];
 }) {
   if (block.type === "text") {
-    return <TextBlock text={block.text} />;
+    return <TextBlock text={block.text} searchKey={SEARCH_KEYS.block(index)} />;
   }
 
   if (block.type === "thinking") {
-    return <ThinkingBlock text={block.thinking} />;
+    return (
+      <ThinkingBlock
+        text={block.thinking}
+        searchKey={SEARCH_KEYS.block(index)}
+      />
+    );
   }
 
   if (block.type === "tool_use") {
     const result = toolResults?.get(block.id);
     return (
-      <ToolUseBlock name={block.name} input={block.input} result={result} />
+      <ToolUseBlock
+        name={block.name}
+        input={block.input}
+        result={result}
+        blockIndex={index}
+      />
     );
   }
 
