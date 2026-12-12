@@ -86,6 +86,7 @@ function estimateTurnHeight(turn: ConversationTurn): number {
 
   for (const block of blocks) {
     if (block.type === "text") {
+      if (!block.text.trim()) continue; // not rendered
       // Long text blocks start collapsed (half content + "show more" button)
       const len =
         block.text.length > 800 ? block.text.length / 2 : block.text.length;

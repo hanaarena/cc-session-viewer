@@ -7,6 +7,8 @@ import type {
   ParsedSession,
   ToolResultContent,
   ToolUseBlock,
+  AssistantContentBlock,
+  AssistantMessage,
   LocalCommandOutput,
 } from "@/types/session"
 import {
@@ -64,38 +66,7 @@ export function buildConversation(
     (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
   )
 
-  // Deduplicate assistant records by requestId (keep last occurrence — most complete)
-  const seenRequestIds = new Map<string, number>()
-  const thinkingByRequestId = new Map<string, AssistantRecord["message"]["content"]>()
-  for (let i = 0; i < conversationRecords.length; i++) {
-    const r = conversationRecords[i]
-    if (isAssistantRecord(r) && r.requestId) {
-      seenRequestIds.set(r.requestId, i)
-      // Collect thinking blocks from all records with the same requestId
-      const thinkingBlocks = r.message.content.filter(
-        (c) => c.type === "thinking",
-      )
-      if (thinkingBlocks.length > 0) {
-        thinkingByRequestId.set(r.requestId, thinkingBlocks)
-      }
-    }
-  }
-
-  const deduped = conversationRecords.filter((r, i) => {
-    if (isAssistantRecord(r) && r.requestId) {
-      if (seenRequestIds.get(r.requestId) !== i) return false
-      // Merge thinking blocks into the kept record if it doesn't already have them
-      const hasThinking = r.message.content.some((c) => c.type === "thinking")
-      if (!hasThinking) {
-        const thinking = thinkingByRequestId.get(r.requestId)
-        if (thinking) {
-          r.message.content = [...thinking, ...r.message.content]
-        }
-      }
-      return true
-    }
-    return true
-  })
+  const deduped = mergeAssistantRecordsByRequest(conversationRecords)
 
   const localCommands = pairLocalCommandOutputs(deduped)
 
@@ -237,6 +208,84 @@ export function buildConversation(
     fileName,
     isSubAgent: isSubAgent || undefined,
     agentId,
+  }
+}
+
+/**
+ * One API response is written as several assistant records sharing a
+ * requestId, one content block each: thinking, then any text the model says
+ * while it works ("Found X, now checking Y"), then each tool_use. Fold them
+ * into a single record holding every block in order, placed where the
+ * response started so its turn id stays put while a live session appends
+ * blocks. Usage/stop_reason come from the newest record, which is the most
+ * complete. Records are copied, never mutated: live sessions rebuild from
+ * the same record objects on every sync.
+ */
+function mergeAssistantRecordsByRequest(
+  records: ConversationRecord[],
+): ConversationRecord[] {
+  const groups = new Map<string, AssistantRecord[]>()
+  for (const r of records) {
+    if (!isAssistantRecord(r) || !r.requestId) continue
+    const group = groups.get(r.requestId)
+    if (group) group.push(r)
+    else groups.set(r.requestId, [r])
+  }
+
+  const out: ConversationRecord[] = []
+  for (const r of records) {
+    if (!isAssistantRecord(r) || !r.requestId) {
+      out.push(r)
+      continue
+    }
+    const group = groups.get(r.requestId)!
+    if (group.length === 1) {
+      out.push(r)
+      continue
+    }
+    if (group[0] !== r) continue // folded into the first record of its request
+
+    const latest = group[group.length - 1]
+    const seen = new Set<string>()
+    const content: AssistantContentBlock[] = []
+    for (const part of group) {
+      for (const block of part.message.content) {
+        // Guards against a writer that repeats earlier blocks in later records
+        const key = blockKey(block)
+        if (seen.has(key)) continue
+        seen.add(key)
+        content.push(block)
+      }
+    }
+    out.push({ ...r, message: { ...latest.message, content } })
+  }
+  return out
+}
+
+/**
+ * Whether a response is a step mid-turn rather than the turn's final answer:
+ * it hands off to a tool, so any text in it is an interim progress note
+ * ("Found X, now checking Y"). stop_reason covers a live session whose text
+ * record is written before the tool_use record it belongs to.
+ */
+export function isInterimResponse(message: AssistantMessage): boolean {
+  return (
+    message.stop_reason === "tool_use" ||
+    message.content.some((b) => b.type === "tool_use")
+  )
+}
+
+function blockKey(block: AssistantContentBlock): string {
+  switch (block.type) {
+    case "tool_use":
+      return `tool_use:${block.id}`
+    case "text":
+      return `text:${block.text}`
+    case "thinking":
+      return `thinking:${block.signature || block.thinking}`
+    default:
+      // Block types this viewer doesn't model (e.g. redacted_thinking)
+      return JSON.stringify(block)
   }
 }
 

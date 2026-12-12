@@ -13,6 +13,7 @@ import {
   hasDisplayableUserContent,
 } from "@/lib/parse-user-content";
 import { formatTimestamp } from "@/lib/format";
+import { isInterimResponse } from "@/lib/build-conversation";
 
 interface SidePanelProps {
   session: ParsedSession;
@@ -24,7 +25,8 @@ interface MainTurn {
   /** Index in session.turns — used for scrollToIndex */
   turnIndex: number;
   turn: ConversationTurn;
-  kind: "text" | "command" | "task" | "artifact";
+  /** progress = an assistant note written mid-turn, before a tool call */
+  kind: "text" | "command" | "task" | "artifact" | "progress";
   text: string;
   meta?: string;
 }
@@ -125,12 +127,15 @@ function describeTurn(
   }
 
   // assistant
-  const blocks = (turn.record as AssistantRecord).message.content;
-  const firstText = blocks.find(
+  const message = (turn.record as AssistantRecord).message;
+  const firstText = message.content.find(
     (b): b is { type: "text"; text: string } =>
       b.type === "text" && b.text.trim().length > 0,
   );
-  return { kind: "text", text: snippetFromMarkdown(firstText?.text ?? "") };
+  return {
+    kind: isInterimResponse(message) ? "progress" : "text",
+    text: snippetFromMarkdown(firstText?.text ?? ""),
+  };
 }
 
 export function SidePanel({
@@ -314,7 +319,9 @@ function SidePanelItem({ item, active, onClick, ref }: SidePanelItemProps) {
           className={`mt-0.5 line-clamp-2 break-words text-xs leading-snug ${
             item.kind === "command"
               ? "font-mono text-indigo-700 dark:text-indigo-400"
-              : "text-gray-700 dark:text-gray-300"
+              : item.kind === "progress"
+                ? "text-gray-500 dark:text-gray-400"
+                : "text-gray-700 dark:text-gray-300"
           }`}
         >
           {item.text || <span className="text-gray-400 italic">(empty)</span>}
@@ -358,6 +365,10 @@ const KIND_BADGES: Partial<
   artifact: {
     label: "artifact",
     cls: "bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300",
+  },
+  progress: {
+    label: "progress",
+    cls: "bg-sky-50 text-sky-600 dark:bg-sky-900/30 dark:text-sky-400",
   },
 };
 

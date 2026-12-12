@@ -22,6 +22,7 @@ import { ToolUseBlock } from "./ToolUseBlock";
 import { CopyButton } from "./CopyButton";
 import { DiffView } from "./DiffView";
 import { detectDiff } from "@/lib/detect-diff";
+import { isInterimResponse } from "@/lib/build-conversation";
 import { SEARCH_KEYS } from "@/lib/search";
 import { useRevealState } from "@/hooks/use-search-reveal";
 
@@ -409,6 +410,7 @@ function AssistantBubble({
   record: AssistantRecord;
   toolResults?: ConversationTurn["toolResults"];
 }) {
+  const interim = isInterimResponse(record.message);
   return (
     <div className="flex justify-start">
       <div className="max-w-[85%] min-w-0">
@@ -418,6 +420,7 @@ function AssistantBubble({
               key={i}
               index={i}
               block={block}
+              interim={interim}
               toolResults={toolResults}
             />
           ))}
@@ -598,7 +601,20 @@ const COLLAPSE_THRESHOLD = 800;
 const MESSAGE_COPY_BUTTON =
   "absolute right-0 top-0 z-10 opacity-0 group-hover:opacity-100 group-has-[.inline-copy:hover]:invisible";
 
-function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
+const TEXT_CLASS = "text-gray-800 dark:text-gray-200";
+// Muted, so the turn's final answer stands out from the notes leading up to it
+const INTERIM_TEXT_CLASS =
+  "text-gray-600 dark:text-gray-400 [&_strong]:text-gray-700 dark:[&_strong]:text-gray-300";
+
+function TextBlock({
+  text,
+  searchKey,
+  textClass = TEXT_CLASS,
+}: {
+  text: string;
+  searchKey: string;
+  textClass?: string;
+}) {
   // A search match in the collapsed half expands the message
   const [expanded, setExpanded] = useRevealState(searchKey);
   const diffMatch = useMemo(() => detectDiff(text), [text]);
@@ -614,14 +630,14 @@ function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
         {diffMatch.before.trim() && (
           <Markdown
             content={diffMatch.before}
-            className="text-gray-800 dark:text-gray-200"
+            className={textClass}
           />
         )}
         <DiffView diff={diffMatch.diff} />
         {diffMatch.after.trim() && (
           <Markdown
             content={diffMatch.after}
-            className="text-gray-800 dark:text-gray-200"
+            className={textClass}
           />
         )}
       </div>
@@ -636,7 +652,7 @@ function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
           label="Copy markdown"
           className={MESSAGE_COPY_BUTTON}
         />
-        <Markdown content={text} className="text-gray-800 dark:text-gray-200" />
+        <Markdown content={text} className={textClass} />
       </div>
     );
   }
@@ -649,7 +665,7 @@ function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
       />
       <Markdown
         content={truncated}
-        className="text-gray-800 dark:text-gray-200"
+        className={textClass}
       />
       {/* Fade mask */}
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-white dark:from-gray-800" />
@@ -664,18 +680,61 @@ function TextBlock({ text, searchKey }: { text: string; searchKey: string }) {
   );
 }
 
+/** Pulse line: the model reporting progress while it works */
+function ProgressIcon() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+    </svg>
+  );
+}
+
+/** Text the model writes mid-turn, before handing off to a tool. */
+function InterimNote({ text, searchKey }: { text: string; searchKey: string }) {
+  return (
+    <div className="my-2 border-l-2 border-sky-300 pl-3 first:mt-0 last:mb-0 dark:border-sky-700">
+      <div className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-600 select-none dark:text-sky-400">
+        <ProgressIcon />
+        Progress
+      </div>
+      <TextBlock text={text} searchKey={searchKey} textClass={INTERIM_TEXT_CLASS} />
+    </div>
+  );
+}
+
 function ContentBlock({
   block,
   index,
+  interim,
   toolResults,
 }: {
   block: AssistantContentBlock;
   /** Position in the message: the block's search segments are keyed on it */
   index: number;
+  /** The response hands off to a tool, so its text is a progress note */
+  interim: boolean;
   toolResults?: ConversationTurn["toolResults"];
 }) {
   if (block.type === "text") {
-    return <TextBlock text={block.text} searchKey={SEARCH_KEYS.block(index)} />;
+    // Models sometimes emit a bare "\n\n" text block before a tool call
+    if (!block.text.trim()) return null;
+    const searchKey = SEARCH_KEYS.block(index);
+    return interim ? (
+      <InterimNote text={block.text} searchKey={searchKey} />
+    ) : (
+      <TextBlock text={block.text} searchKey={searchKey} />
+    );
   }
 
   if (block.type === "thinking") {
