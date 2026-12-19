@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "bun run build && wrangler dev",
-    "deploy": "bun run build && wrangler deploy"
+    "deploy": "bun run build && wrangler deploy",
+    "build:pages": "tsc -b && vite build --mode gh-pages"
   },
   "dependencies": {
     "@cloudflare/vite-plugin": "^1.28.0",
