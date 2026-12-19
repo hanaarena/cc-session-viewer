@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest"
-import { buildConversation } from "../lib/build-conversation"
+import middleTextSession from "../../test/middle-system-response.jsonl?raw"
+import { buildConversation, isInterimResponse } from "../lib/build-conversation"
+import { parseJsonlFile } from "../lib/parse-jsonl"
 import type { SessionRecord, UserRecord, AssistantRecord } from "../types/session"
 
 function makeUser(overrides: Partial<UserRecord> = {}): UserRecord {
@@ -92,43 +94,133 @@ describe("buildConversation", () => {
     expect(session.turns[1].id).toBe("b")
   })
 
-  it("deduplicates assistant records by requestId", () => {
-    const records: SessionRecord[] = [
-      makeUser({ timestamp: "2026-01-01T00:00:00Z" }),
-      makeAssistant({
-        timestamp: "2026-01-01T00:00:01Z",
-        requestId: "req1",
-        uuid: "first",
-        message: {
-          model: "claude-opus-4-6",
-          id: "msg1",
-          type: "message",
-          role: "assistant",
-          content: [{ type: "text", text: "partial" }],
-          stop_reason: null,
-          usage: { input_tokens: 50, output_tokens: 10 },
-        },
-      }),
-      makeAssistant({
-        timestamp: "2026-01-01T00:00:02Z",
-        requestId: "req1",
-        uuid: "last",
-        message: {
-          model: "claude-opus-4-6",
-          id: "msg1",
-          type: "message",
-          role: "assistant",
-          content: [{ type: "text", text: "complete response" }],
-          stop_reason: "end_turn",
-          usage: { input_tokens: 100, output_tokens: 50 },
-        },
-      }),
-    ]
+  describe("assistant records sharing a requestId", () => {
+    // Claude Code writes one record per content block of a response
+    function responseRecords(): SessionRecord[] {
+      const block = (
+        uuid: string,
+        second: number,
+        content: AssistantRecord["message"]["content"],
+      ) =>
+        makeAssistant({
+          timestamp: `2026-01-01T00:00:0${second}Z`,
+          requestId: "req1",
+          uuid,
+          message: {
+            model: "claude-opus-4-6",
+            id: "msg1",
+            type: "message",
+            role: "assistant",
+            content,
+            stop_reason: "tool_use",
+            usage: { input_tokens: 100, output_tokens: 50 },
+          },
+        })
+      return [
+        makeUser({ timestamp: "2026-01-01T00:00:00Z" }),
+        block("r-thinking", 1, [{ type: "thinking", thinking: "hmm", signature: "sig" }]),
+        block("r-text", 2, [{ type: "text", text: "Found it, now checking the caller." }]),
+        block("r-tool-a", 3, [{ type: "tool_use", id: "tu_a", name: "Read", input: {} }]),
+        block("r-tool-b", 4, [{ type: "tool_use", id: "tu_b", name: "Grep", input: {} }]),
+        makeUser({
+          timestamp: "2026-01-01T00:00:05Z",
+          message: {
+            role: "user",
+            content: [
+              { tool_use_id: "tu_a", type: "tool_result", content: "a" },
+              { tool_use_id: "tu_b", type: "tool_result", content: "b" },
+            ],
+          },
+        }),
+      ]
+    }
 
-    const session = buildConversation(records, "test.jsonl")
-    const assistantTurns = session.turns.filter((t) => t.role === "assistant")
-    expect(assistantTurns).toHaveLength(1)
-    expect(assistantTurns[0].id).toBe("last")
+    it("merges every block, including interim text, into one turn", () => {
+      const session = buildConversation(responseRecords(), "test.jsonl")
+      const assistantTurns = session.turns.filter((t) => t.role === "assistant")
+      expect(assistantTurns).toHaveLength(1)
+
+      const turn = assistantTurns[0]
+      expect(turn.id).toBe("r-thinking") // where the response started
+      const content = (turn.record as AssistantRecord).message.content
+      expect(content.map((b) => b.type)).toEqual([
+        "thinking",
+        "text",
+        "tool_use",
+        "tool_use",
+      ])
+      expect(turn.toolResults?.get("tu_a")?.content).toBe("a")
+      expect(turn.toolResults?.get("tu_b")?.content).toBe("b")
+      // Usage is per response, not per record
+      expect(session.totalOutputTokens).toBe(50)
+    })
+
+    it("does not mutate the input records, so rebuilds are stable", () => {
+      const records = responseRecords()
+      const first = buildConversation(records, "test.jsonl")
+      const second = buildConversation(records, "test.jsonl")
+      const blocks = (s: typeof first) =>
+        (s.turns.find((t) => t.role === "assistant")!.record as AssistantRecord)
+          .message.content.length
+      expect(blocks(second)).toBe(blocks(first))
+      expect((records[1] as AssistantRecord).message.content).toHaveLength(1)
+    })
+
+    it("skips blocks a later record repeats", () => {
+      const records = responseRecords()
+      const repeat = records[3] as AssistantRecord
+      repeat.message.content = [
+        { type: "thinking", thinking: "hmm", signature: "sig" },
+        ...repeat.message.content,
+      ]
+      const session = buildConversation(records, "test.jsonl")
+      const content = (
+        session.turns.find((t) => t.role === "assistant")!.record as AssistantRecord
+      ).message.content
+      expect(content.filter((b) => b.type === "thinking")).toHaveLength(1)
+    })
+  })
+
+  describe("isInterimResponse", () => {
+    const message = (
+      stop_reason: string | null,
+      content: AssistantRecord["message"]["content"],
+    ) => makeAssistant({ message: { ...makeAssistant().message, stop_reason, content } }).message
+    const text = { type: "text" as const, text: "Checking the caller." }
+    const tool = { type: "tool_use" as const, id: "tu", name: "Read", input: {} }
+
+    it("is true for a response that hands off to a tool", () => {
+      expect(isInterimResponse(message("tool_use", [text, tool]))).toBe(true)
+    })
+
+    it("is true before the tool_use record of a live response arrives", () => {
+      expect(isInterimResponse(message("tool_use", [text]))).toBe(true)
+    })
+
+    it("is true when stop_reason is not written yet but a tool call is", () => {
+      expect(isInterimResponse(message(null, [text, tool]))).toBe(true)
+    })
+
+    it("is false for the turn's final answer", () => {
+      expect(isInterimResponse(message("end_turn", [text]))).toBe(false)
+    })
+  })
+
+  it("keeps interim assistant text from a real session file", async () => {
+    const file = new File([middleTextSession], "middle-system-response.jsonl")
+    const session = buildConversation(await parseJsonlFile(file), file.name)
+    const texts = session.turns.flatMap((t) => {
+      if (t.role !== "assistant") return []
+      const message = (t.record as AssistantRecord).message
+      return message.content.flatMap((b) =>
+        b.type === "text" ? [{ text: b.text, interim: isInterimResponse(message) }] : [],
+      )
+    })
+    expect(texts).toHaveLength(3)
+    expect(texts[0].text).toMatch(/^Found the likely root cause/)
+    expect(texts[1].text).toMatch(/^Confirmed the mac tracker/)
+    expect(texts[2].text).toMatch(/^## What I found/)
+    expect(texts.map((t) => t.interim)).toEqual([true, true, false])
   })
 
   it("pairs tool_use with tool_result", () => {
