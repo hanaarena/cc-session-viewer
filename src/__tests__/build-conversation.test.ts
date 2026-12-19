@@ -1,8 +1,17 @@
 import { describe, it, expect } from "vitest"
-import middleTextSession from "../../test/middle-system-response.jsonl?raw"
 import { buildConversation, isInterimResponse } from "../lib/build-conversation"
 import { parseJsonlFile } from "../lib/parse-jsonl"
 import type { SessionRecord, UserRecord, AssistantRecord } from "../types/session"
+
+// Real session transcripts in test/ are gitignored (private), so a fresh
+// checkout such as CI doesn't have them: a glob just matches nothing there.
+const middleTextSession = Object.values(
+  import.meta.glob<string>("../../test/middle-system-response.jsonl", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }),
+)[0]
 
 function makeUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
@@ -206,7 +215,7 @@ describe("buildConversation", () => {
     })
   })
 
-  it("keeps interim assistant text from a real session file", async () => {
+  it.skipIf(!middleTextSession)("keeps interim assistant text from a real session file", async () => {
     const file = new File([middleTextSession], "middle-system-response.jsonl")
     const session = buildConversation(await parseJsonlFile(file), file.name)
     const texts = session.turns.flatMap((t) => {
