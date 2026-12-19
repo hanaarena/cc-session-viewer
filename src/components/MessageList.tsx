@@ -420,7 +420,8 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
                 key={turn.id}
                 ref={setRowRef(virtualRow.index)}
                 data-index={virtualRow.index}
-                className="absolute left-0 w-full px-4 py-2"
+                // empty: a turn whose bubble renders nothing takes no space
+                className="absolute left-0 w-full px-4 py-2 empty:hidden"
                 style={{
                   top: virtualRow.start,
                 }}

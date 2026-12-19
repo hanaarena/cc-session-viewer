@@ -410,6 +410,8 @@ function AssistantBubble({
   record: AssistantRecord;
   toolResults?: ConversationTurn["toolResults"];
 }) {
+  // e.g. a live response whose only record so far is redacted thinking
+  if (!record.message.content.some(isVisibleBlock)) return null;
   const interim = isInterimResponse(record.message);
   return (
     <div className="flex justify-start">
@@ -713,6 +715,23 @@ function InterimNote({ text, searchKey }: { text: string; searchKey: string }) {
   );
 }
 
+/** Whether ContentBlock renders anything for this block. */
+function isVisibleBlock(block: AssistantContentBlock): boolean {
+  switch (block.type) {
+    case "text":
+      // Models sometimes emit a bare "\n\n" text block before a tool call
+      return !!block.text.trim();
+    case "thinking":
+      // Redacted thinking arrives as an empty string (only the signature is kept)
+      return !!block.thinking?.trim();
+    case "tool_use":
+      return true;
+    default:
+      // Block types this viewer doesn't model (e.g. redacted_thinking)
+      return false;
+  }
+}
+
 function ContentBlock({
   block,
   index,
@@ -726,9 +745,9 @@ function ContentBlock({
   interim: boolean;
   toolResults?: ConversationTurn["toolResults"];
 }) {
+  if (!isVisibleBlock(block)) return null;
+
   if (block.type === "text") {
-    // Models sometimes emit a bare "\n\n" text block before a tool call
-    if (!block.text.trim()) return null;
     const searchKey = SEARCH_KEYS.block(index);
     return interim ? (
       <InterimNote text={block.text} searchKey={searchKey} />

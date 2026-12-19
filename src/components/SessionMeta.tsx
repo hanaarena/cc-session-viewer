@@ -2,6 +2,7 @@ import { useRef, useEffect, useState, useCallback } from "react";
 import type { ParsedSession } from "@/types/session";
 import type { SearchMatch } from "@/hooks/use-search";
 import { formatDuration, formatTokens, formatTimestamp } from "@/lib/format";
+import { revealFileCommand, detectPlatform } from "@/lib/session-path";
 import { LiveToggle } from "./LiveToggle";
 import type { LiveSessionState } from "@/hooks/use-live-session";
 
@@ -72,17 +73,22 @@ export function SessionMeta({
   }
 
   const resumeCommand = `claude --resume ${session.fileName.replace(".jsonl", "")}`;
-  const [copied, setCopied] = useState(false);
+  const revealCommand = revealFileCommand(
+    session,
+    detectPlatform(navigator.userAgent),
+  );
+  /** Feedback shown next to the title after a copy */
+  const [copiedNote, setCopiedNote] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => () => clearTimeout(copiedTimerRef.current), []);
 
-  const handleCopyResume = async () => {
+  const copy = async (text: string, note: string) => {
     try {
-      await navigator.clipboard.writeText(resumeCommand);
-      setCopied(true);
+      await navigator.clipboard.writeText(text);
+      setCopiedNote(note);
       clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(() => setCopied(false), 2000);
+      copiedTimerRef.current = setTimeout(() => setCopiedNote(null), 2000);
     } catch {
       // void
     }
@@ -186,14 +192,37 @@ export function SessionMeta({
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <button
             type="button"
-            onClick={handleCopyResume}
+            onClick={() => copy(resumeCommand, "Copied")}
             className="min-w-0 cursor-pointer truncate rounded px-1 text-left text-sm font-medium text-gray-900 transition-colors hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-800"
           >
             <code>{resumeCommand}</code>
           </button>
-          {copied && (
+          {revealCommand && (
+            <button
+              type="button"
+              onClick={() => copy(revealCommand, "Copied — run it in a terminal")}
+              aria-label="Copy command to show the session file in its folder"
+              title={`Copy command to show the session file in its folder:\n${revealCommand}`}
+              className="shrink-0 cursor-pointer rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+            </button>
+          )}
+          {copiedNote && (
             <span className="shrink-0 text-xs text-green-600 dark:text-green-400">
-              Copied
+              {copiedNote}
             </span>
           )}
         </div>

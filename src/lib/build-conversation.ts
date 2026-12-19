@@ -185,9 +185,10 @@ export function buildConversation(
       totalInputTokens += record.message.usage.input_tokens
       totalOutputTokens += record.message.usage.output_tokens
     }
-    if ((isUserRecord(record) || isAssistantRecord(record)) && !gitBranch) {
-      gitBranch = record.gitBranch ?? ""
-      cwd = record.cwd ?? ""
+    if (isUserRecord(record) || isAssistantRecord(record)) {
+      if (!gitBranch) gitBranch = record.gitBranch ?? ""
+      // Where the session started: names its folder under ~/.claude/projects
+      if (!cwd) cwd = record.cwd ?? ""
     }
   }
 
