@@ -24,13 +24,17 @@ import {
   clearHighlights,
 } from "@/lib/search-dom";
 import { SearchTargetContext } from "@/hooks/use-search-reveal";
+import { findTurnNear, type DisplaySettings } from "@/lib/display-settings";
 
 export interface MessageListHandle {
   scrollToIndex: (index: number) => void;
 }
 
 interface MessageListProps {
+  /** With the display settings already applied */
   session: ParsedSession;
+  /** Settings `session` was filtered with */
+  settings: DisplaySettings;
   onActiveTurnIndexChange?: (index: number) => void;
   /** Live mode: stay pinned to the bottom as turns arrive (when already there) */
   follow?: boolean;
@@ -105,6 +109,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
   function MessageList(
     {
       session,
+      settings,
       onActiveTurnIndexChange,
       follow = false,
       startAtEnd = false,
@@ -125,15 +130,27 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
     const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const observerRef = useRef<ResizeObserver | null>(null);
     const lastActiveIndexRef = useRef<number>(-1);
+    // Top of the active turn relative to the top of the view
+    const lastActiveOffsetRef = useRef(0);
     const programmaticTargetRef = useRef<number | null>(null);
     const programmaticTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
       null,
     );
 
+    // Measured heights are cached by key: they must follow their turn when
+    // the settings hide or show others, which shifts the indices.
+    const { turns } = session;
+    // Rows being unmounted still ask for theirs, by an index that may be gone.
+    const getItemKey = useCallback(
+      (index: number) => turns[index]?.id ?? index,
+      [turns],
+    );
+
     const virtualizer = useVirtualizer({
-      count: session.turns.length,
+      count: turns.length,
+      getItemKey,
       getScrollElement: () => parentRef.current,
-      estimateSize: (index) => estimateTurnHeight(session.turns[index]),
+      estimateSize: (index) => estimateTurnHeight(turns[index]),
       overscan: 5,
       // Keep scroll position anchored when items above the viewport resize
       scrollPaddingStart: 0,
@@ -203,6 +220,21 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       },
     }));
 
+    // Pin on reaching the bottom; unpin only when the user scrolls up.
+    // Content growing below doesn't move scrollTop, so it never unpins.
+    const updatePinned = useCallback(() => {
+      const el = parentRef.current;
+      if (!el) return;
+      const top = el.scrollTop;
+      const scrolledUp = top < lastScrollTopRef.current - 1;
+      lastScrollTopRef.current = top;
+      const next = isAtBottom(el) ? true : scrolledUp ? false : null;
+      if (next !== null && next !== pinnedRef.current) {
+        pinnedRef.current = next;
+        setPinnedState(next);
+      }
+    }, []);
+
     // Track scroll position for back-to-top button + active turn (centermost visible)
     useEffect(() => {
       const el = parentRef.current;
@@ -213,6 +245,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
         if (items.length === 0) return;
         const viewCenter = el.scrollTop + el.clientHeight / 2;
         let next = items[0].index;
+        let nextStart = items[0].start;
         let bestDist = Infinity;
         for (const it of items) {
           const itemCenter = it.start + it.size / 2;
@@ -220,11 +253,13 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
           if (dist < bestDist) {
             bestDist = dist;
             next = it.index;
+            nextStart = it.start;
           }
         }
 
         const prev = lastActiveIndexRef.current;
         lastActiveIndexRef.current = next;
+        lastActiveOffsetRef.current = nextStart - el.scrollTop;
 
         if (programmaticTargetRef.current !== null) {
           if (next === programmaticTargetRef.current) {
@@ -239,19 +274,6 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
 
         if (next !== prev) {
           onActiveTurnIndexChange?.(next);
-        }
-      };
-
-      // Pin on reaching the bottom; unpin only when the user scrolls up.
-      // Content growing below doesn't move scrollTop, so it never unpins.
-      const updatePinned = () => {
-        const top = el.scrollTop;
-        const scrolledUp = top < lastScrollTopRef.current - 1;
-        lastScrollTopRef.current = top;
-        const next = isAtBottom(el) ? true : scrolledUp ? false : null;
-        if (next !== null && next !== pinnedRef.current) {
-          pinnedRef.current = next;
-          setPinnedState(next);
         }
       };
 
@@ -275,7 +297,68 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       handleScroll();
       el.addEventListener("scroll", handleScroll, { passive: true });
       return () => el.removeEventListener("scroll", handleScroll);
-    }, [virtualizer, onActiveTurnIndexChange]);
+    }, [virtualizer, onActiveTurnIndexChange, updatePinned]);
+
+    // Changed settings hide or show turns above the view: keep the turn being
+    // read (or if it's hidden now, the one before it) where it was.
+    const prevRef = useRef({ turns, settings });
+    useLayoutEffect(() => {
+      const prev = prevRef.current;
+      prevRef.current = { turns, settings };
+      const el = parentRef.current;
+      if (!el || prev.settings === settings) return;
+
+      const index = findTurnNear(prev.turns, lastActiveIndexRef.current, turns);
+      const offset = lastActiveOffsetRef.current;
+      lastActiveIndexRef.current = index;
+      if (index >= 0) onActiveTurnIndexChange?.(index);
+      // The jump below isn't the user scrolling up
+      lastScrollTopRef.current = 0;
+      // There's no scroll event if everything fits on screen now
+      requestAnimationFrame(updatePinned);
+      // At the tail, the follow logic below keeps the bottom in view
+      if (index < 0 || (pinnedRef.current && (follow || startAtEnd))) return;
+
+      // Rows that just appeared above the turn have estimated heights until
+      // they're measured, so re-aim every frame until the view stops moving.
+      let frame = 0;
+      let frames = 0;
+      let settled = 0;
+      const hold = () => {
+        const item = virtualizer.measurementsCache[index];
+        if (!item) return;
+        // A turn that got shorter must not end up above the view
+        const minOffset = Math.min(0, BOTTOM_THRESHOLD - item.size);
+        const before = el.scrollTop;
+        el.scrollTop = item.start - Math.max(offset, minOffset);
+        settled = Math.abs(el.scrollTop - before) < 1 ? settled + 1 : 0;
+        // The jump to a search match re-aims by itself
+        if (searchTarget) return;
+        if (settled < SETTLED_FRAMES && ++frames < MAX_FOCUS_FRAMES) {
+          frame = requestAnimationFrame(hold);
+        }
+      };
+      hold();
+
+      // The user taking over the scroll wins
+      const stop = () => cancelAnimationFrame(frame);
+      el.addEventListener("wheel", stop, { passive: true });
+      el.addEventListener("touchmove", stop, { passive: true });
+      return () => {
+        stop();
+        el.removeEventListener("wheel", stop);
+        el.removeEventListener("touchmove", stop);
+      };
+    }, [
+      virtualizer,
+      turns,
+      settings,
+      follow,
+      startAtEnd,
+      searchTarget,
+      onActiveTurnIndexChange,
+      updatePinned,
+    ]);
 
     // Highlight the matches in whatever is rendered right now. Rows mount and
     // unmount while scrolling and blocks open lazily, so repaint on DOM changes.
@@ -390,7 +473,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       el.scrollTop = el.scrollHeight;
     }, []);
 
-    const turnCount = session.turns.length;
+    const turnCount = turns.length;
     const totalSize = virtualizer.getTotalSize();
 
     // Keep the bottom in view while pinned: new turns, a growing last turn and
@@ -401,8 +484,13 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
       el.scrollTop = el.scrollHeight;
     }, [follow, startAtEnd, totalSize, turnCount]);
 
-    // Everything is "seen" while pinned (derived state, adjusted during render)
-    if (pinned && seenTurnCount !== turnCount) {
+    // Everything is "seen" while pinned (derived state, adjusted during
+    // render). Turns that only changed visibility aren't new either.
+    const [seenSettings, setSeenSettings] = useState(settings);
+    if (settings !== seenSettings) {
+      setSeenSettings(settings);
+      setSeenTurnCount(turnCount);
+    } else if (pinned && seenTurnCount !== turnCount) {
       setSeenTurnCount(turnCount);
     }
     const unseenTurns = follow && !pinned ? turnCount - seenTurnCount : 0;
@@ -414,7 +502,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(
           style={{ height: virtualizer.getTotalSize() }}
         >
           {virtualizer.getVirtualItems().map((virtualRow) => {
-            const turn = session.turns[virtualRow.index];
+            const turn = turns[virtualRow.index];
             return (
               <div
                 key={turn.id}

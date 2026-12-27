@@ -1,8 +1,10 @@
-import { useState, useEffect, useRef, useCallback } from "react"
+import { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import { useFileDrop } from "@/hooks/use-file-drop"
 import { useSessions } from "@/hooks/use-sessions"
 import { useSearch } from "@/hooks/use-search"
 import { useLiveSession } from "@/hooks/use-live-session"
+import { useDisplaySettings } from "@/hooks/use-display-settings"
+import { applyDisplaySettings } from "@/lib/display-settings"
 import { ACTIVE_WINDOW_MS, type SessionFile } from "@/lib/session-file"
 import { DropZone } from "@/components/DropZone"
 import { SessionList } from "@/components/SessionList"
@@ -141,7 +143,13 @@ function SessionViewer({
   const messageListRef = useRef<MessageListHandle>(null)
   const live = useLiveSession(file)
   const { session } = live
-  const search = useSearch(session)
+  const [settings, setSettings] = useDisplaySettings()
+  // Turn indices below (search, side panel, scrolling) are all into this one
+  const shown = useMemo(
+    () => applyDisplaySettings(session, settings),
+    [session, settings],
+  )
+  const search = useSearch(shown)
   const [activeTurnIndex, setActiveTurnIndex] = useState(0)
   // An actively written session opens at the latest turn
   const [startAtEnd] = useState(
@@ -179,17 +187,25 @@ function SessionViewer({
         onNextMatch={handleNextMatch}
         onPrevMatch={handlePrevMatch}
         live={live}
+        settings={settings}
+        onSettingsChange={setSettings}
       />
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <SidePanel
-          session={session}
+          session={shown}
           activeTurnIndex={activeTurnIndex}
           onSelectTurn={handleSelectTurn}
         />
-        <div className="min-w-0 flex-1">
+        <div className="relative min-w-0 flex-1">
+          {shown.turns.length === 0 && session.turns.length > 0 && (
+            <p className="absolute inset-x-0 top-1/3 px-4 text-center text-sm text-gray-500 dark:text-gray-400">
+              Nothing to show: your settings hide every message so far.
+            </p>
+          )}
           <MessageList
             ref={messageListRef}
-            session={session}
+            session={shown}
+            settings={settings}
             onActiveTurnIndexChange={setActiveTurnIndex}
             follow={live.following}
             startAtEnd={startAtEnd}
