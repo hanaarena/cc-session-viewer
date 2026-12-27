@@ -7,6 +7,7 @@ import {
   resumeCommand,
   detectPlatform,
 } from "@/lib/session-path";
+import { summaryLink } from "@/lib/deep-link";
 import { hidesAnything, type DisplaySettings } from "@/lib/display-settings";
 import { LiveToggle } from "./LiveToggle";
 import { SettingsDrawer } from "./SettingsDrawer";
@@ -91,18 +92,23 @@ export function SessionMeta({
     session,
     detectPlatform(navigator.userAgent),
   );
-  /** Feedback shown next to the title after a copy */
-  const [copiedNote, setCopiedNote] = useState<string | null>(null);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const exportLink = summaryLink(session);
+  /** Feedback shown next to the title after an action */
+  const [note, setNote] = useState<string | null>(null);
+  const noteTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-  useEffect(() => () => clearTimeout(copiedTimerRef.current), []);
+  useEffect(() => () => clearTimeout(noteTimerRef.current), []);
 
-  const copy = async (text: string, note: string) => {
+  const showNote = (text: string, ms = 2000) => {
+    setNote(text);
+    clearTimeout(noteTimerRef.current);
+    noteTimerRef.current = setTimeout(() => setNote(null), ms);
+  };
+
+  const copy = async (text: string, copiedNote: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedNote(note);
-      clearTimeout(copiedTimerRef.current);
-      copiedTimerRef.current = setTimeout(() => setCopiedNote(null), 2000);
+      showNote(copiedNote);
     } catch {
       // void
     }
@@ -242,9 +248,38 @@ export function SessionMeta({
               </svg>
             </button>
           )}
-          {copiedNote && (
+          {exportLink && (
+            <a
+              href={exportLink}
+              onClick={() =>
+                // The page can't tell whether anything handled the link
+                showNote("Opening Claude Code — press Enter there to send", 5000)
+              }
+              aria-label="Export a summary with Claude Code"
+              title="Export a summary with Claude Code: opens a terminal with the prompt filled in (needs Claude Code installed on this computer)"
+              className="shrink-0 cursor-pointer rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="8" y1="13" x2="16" y2="13" />
+                <line x1="8" y1="17" x2="13" y2="17" />
+              </svg>
+            </a>
+          )}
+          {note && (
             <span className="shrink-0 text-xs text-green-600 dark:text-green-400">
-              {copiedNote}
+              {note}
             </span>
           )}
         </div>
