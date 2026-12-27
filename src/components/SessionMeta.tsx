@@ -2,7 +2,11 @@ import { useRef, useEffect, useState, useCallback } from "react";
 import type { ParsedSession } from "@/types/session";
 import type { SearchMatch } from "@/hooks/use-search";
 import { formatDuration, formatTokens, formatTimestamp } from "@/lib/format";
-import { revealFileCommand, detectPlatform } from "@/lib/session-path";
+import {
+  revealFileCommand,
+  resumeCommand,
+  detectPlatform,
+} from "@/lib/session-path";
 import { LiveToggle } from "./LiveToggle";
 import type { LiveSessionState } from "@/hooks/use-live-session";
 
@@ -72,7 +76,10 @@ export function SessionMeta({
     setShowDropdown(matches.length > 0 && query.trim() !== "");
   }
 
-  const resumeCommand = `claude --resume ${session.fileName.replace(".jsonl", "")}`;
+  // Sub-agents and very short sessions have no title of their own
+  const title = session.title ?? session.fileName;
+  const resume = resumeCommand(session);
+  const titleAndCommand = resume ? `${title}, \n${resume}` : title;
   const revealCommand = revealFileCommand(
     session,
     detectPlatform(navigator.userAgent),
@@ -192,15 +199,23 @@ export function SessionMeta({
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <button
             type="button"
-            onClick={() => copy(resumeCommand, "Copied")}
+            onClick={() =>
+              copy(
+                titleAndCommand,
+                resume ? "Copied title and command" : "Copied title",
+              )
+            }
+            title={`Click to copy:\n${titleAndCommand}`}
             className="min-w-0 cursor-pointer truncate rounded px-1 text-left text-sm font-medium text-gray-900 transition-colors hover:bg-gray-100 dark:text-gray-100 dark:hover:bg-gray-800"
           >
-            <code>{resumeCommand}</code>
+            {title}
           </button>
           {revealCommand && (
             <button
               type="button"
-              onClick={() => copy(revealCommand, "Copied — run it in a terminal")}
+              onClick={() =>
+                copy(revealCommand, "Copied — run it in a terminal")
+              }
               aria-label="Copy command to show the session file in its folder"
               title={`Copy command to show the session file in its folder:\n${revealCommand}`}
               className="shrink-0 cursor-pointer rounded p-1 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-500 dark:hover:bg-gray-800 dark:hover:text-gray-200"

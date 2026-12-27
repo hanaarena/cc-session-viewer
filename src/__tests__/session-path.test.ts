@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest"
 import {
   projectDirName,
   revealFileCommand,
+  resumeCommand,
   detectPlatform,
 } from "../lib/session-path"
 import { buildConversation } from "../lib/build-conversation"
@@ -96,6 +97,27 @@ describe("revealFileCommand", () => {
 
   it("is null without a working directory", () => {
     expect(revealFileCommand(session({ cwd: "" }), "mac")).toBeNull()
+  })
+})
+
+describe("resumeCommand", () => {
+  const id = "0effb744-784b-41fd-acbe-211346c04010"
+
+  it("uses the session ID, not the file name", () => {
+    expect(resumeCommand(session({ fileName: "renamed.jsonl" }))).toBe(
+      `claude --resume ${id}`,
+    )
+  })
+
+  it("reads the ID off the file name while no record gives it", () => {
+    expect(resumeCommand(session({ sessionId: "" }))).toBe(`claude --resume ${id}`)
+  })
+
+  it("is null without a valid session ID", () => {
+    expect(
+      resumeCommand(session({ sessionId: "", fileName: "renamed.jsonl" })),
+    ).toBeNull()
+    expect(resumeCommand(session({ sessionId: `${id}; rm -rf ~` }))).toBeNull()
   })
 })
 

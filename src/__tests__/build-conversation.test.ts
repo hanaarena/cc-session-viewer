@@ -45,6 +45,49 @@ function makeAssistant(overrides: Partial<AssistantRecord> = {}): AssistantRecor
   }
 }
 
+describe("session title", () => {
+  const aiTitle = (aiTitle: string): SessionRecord => ({
+    type: "ai-title",
+    aiTitle,
+    sessionId: "test-session",
+  })
+  const customTitle = (customTitle: string): SessionRecord => ({
+    type: "custom-title",
+    customTitle,
+    sessionId: "test-session",
+  })
+  const titleOf = (...records: SessionRecord[]) =>
+    buildConversation([makeUser({ uuid: "own" }), ...records], "test.jsonl").title
+
+  it("is undefined when the file has none", () => {
+    expect(titleOf()).toBeUndefined()
+  })
+
+  it("uses the latest generated title", () => {
+    expect(titleOf(aiTitle("First"), aiTitle("Second"))).toBe("Second")
+  })
+
+  it("prefers the user's own title, even over later generated ones", () => {
+    expect(
+      titleOf(aiTitle("Generated"), customTitle("Mine"), aiTitle("Generated")),
+    ).toBe("Mine")
+  })
+
+  it("ignores blank titles", () => {
+    expect(titleOf(aiTitle("Generated"), customTitle(" "), aiTitle(""))).toBe(
+      "Generated",
+    )
+  })
+
+  it("falls back to a summary of this session, not of another one", () => {
+    const own: SessionRecord = { type: "summary", summary: "Own", leafUuid: "own" }
+    const other: SessionRecord = { type: "summary", summary: "Other", leafUuid: "x" }
+    expect(titleOf(own, other)).toBe("Own")
+    expect(titleOf(other)).toBeUndefined()
+    expect(titleOf(aiTitle("Generated"), own)).toBe("Generated")
+  })
+})
+
 describe("buildConversation", () => {
   it("filters out progress and file-history records", () => {
     const records: SessionRecord[] = [

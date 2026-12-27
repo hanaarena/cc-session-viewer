@@ -137,6 +137,24 @@ export interface QueueOperationRecord {
   content: string
 }
 
+export interface CustomTitleRecord {
+  type: "custom-title"
+  customTitle: string
+  sessionId: string
+}
+
+export interface AiTitleRecord {
+  type: "ai-title"
+  aiTitle: string
+  sessionId: string
+}
+
+export interface SummaryRecord {
+  type: "summary"
+  summary: string
+  leafUuid: string
+}
+
 export type SessionRecord =
   | UserRecord
   | AssistantRecord
@@ -144,6 +162,9 @@ export type SessionRecord =
   | FileHistoryRecord
   | SystemRecord
   | QueueOperationRecord
+  | CustomTitleRecord
+  | AiTitleRecord
+  | SummaryRecord
 
 // Output of a local slash command (<local-command-stdout> / <local-command-stderr>)
 export interface LocalCommandOutput {
@@ -168,6 +189,7 @@ export interface ConversationTurn {
 
 export interface ParsedSession {
   sessionId: string
+  title?: string
   model: string
   gitBranch: string
   cwd: string

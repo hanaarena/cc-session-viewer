@@ -10,6 +10,7 @@ import type {
   AssistantContentBlock,
   AssistantMessage,
   LocalCommandOutput,
+  SummaryRecord,
 } from "@/types/session"
 import {
   userContentToText,
@@ -197,6 +198,7 @@ export function buildConversation(
 
   return {
     sessionId,
+    title: findSessionTitle(records),
     model,
     gitBranch,
     cwd,
@@ -210,6 +212,29 @@ export function buildConversation(
     isSubAgent: isSubAgent || undefined,
     agentId,
   }
+}
+
+/**
+ * Title saved in the session file: the user's own (/rename) if there is one,
+ * else the generated one, else an older version's summary. Titles are written
+ * again as the session goes on, so the last of each kind is the current one.
+ */
+function findSessionTitle(records: SessionRecord[]): string | undefined {
+  let custom = ""
+  let generated = ""
+  const summaries: SummaryRecord[] = []
+  for (const r of records) {
+    if (r.type === "custom-title") custom = r.customTitle?.trim() ?? ""
+    else if (r.type === "ai-title") generated = r.aiTitle?.trim() || generated
+    else if (r.type === "summary") summaries.push(r)
+  }
+  if (custom || generated) return custom || generated
+  if (summaries.length === 0) return undefined
+
+  // Older versions could also save summaries of other sessions in the file
+  const uuids = new Set(records.map((r) => ("uuid" in r ? r.uuid : undefined)))
+  const own = summaries.filter((s) => uuids.has(s.leafUuid))
+  return own[own.length - 1]?.summary?.trim() || undefined
 }
 
 /**

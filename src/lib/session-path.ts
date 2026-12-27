@@ -38,6 +38,19 @@ export function sessionFolderSegments(session: ParsedSession): string[] | null {
   return segments
 }
 
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+/**
+ * Shell command that resumes the session in Claude Code; for a sub-agent, its
+ * parent session. The ID comes from the records, since the file may have been
+ * renamed; the file name only stands in until there is a reply to read it from.
+ */
+export function resumeCommand(session: ParsedSession): string | null {
+  const id = session.sessionId || session.fileName.replace(/\.jsonl$/, "")
+  // From the file, so untrusted: it ends up in a shell command
+  return UUID.test(id) ? `claude --resume ${id}` : null
+}
+
 export type Platform = "mac" | "windows" | "linux"
 
 export function detectPlatform(userAgent: string): Platform {
